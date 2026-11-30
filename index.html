@@ -3,15 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NexoMusic — Stream Any Song</title>
-  <meta name="description" content="Search and stream millions of songs instantly. No downloads, no ads, no login." />
+  <title>NexoMusic</title>
+  <meta name="description" content="Search music, keep your library in Supabase, and play through YouTube." />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="logo.png" />
-  <meta name="theme-color" content="#1a8fff" />
+  <meta name="theme-color" content="#0a0a0f" />
   <link rel="icon" href="logo.png" type="image/x-icon" />
 </head>
 <body>
@@ -81,6 +84,7 @@
             <div class="avatar" id="user-avatar" title="Account">?</div>
             <div class="account-dropdown hidden" id="account-dropdown">
               <div class="dropdown-header" id="account-email">user@example.com</div>
+              <div class="dropdown-item hidden" id="btn-install">Install app</div>
               <div class="dropdown-item" id="btn-logout">Sign Out</div>
             </div>
           </div>
@@ -304,26 +308,14 @@
   <!-- Toast -->
   <div class="toast hidden" id="toast"></div>
 
-  <!-- Hidden YouTube IFrame -->
-  <div id="yt-player-container"><div id="yt-player"></div></div>
-
-  <!-- Local Audio Player for offline tracks -->
-  <audio id="local-player" style="display:none;"></audio>
-
-  <!-- Background Audio Keep-Alive -->
-  <audio id="bg-audio" src="silence.wav" loop playsinline style="display:none;"></audio>
+  <!-- Two off-screen YouTube players. The idle one preloads the next song. -->
+  <div id="yt-player-container" aria-hidden="true">
+    <div id="yt-player-a"></div>
+    <div id="yt-player-b"></div>
+  </div>
 
   <script src="https://www.youtube.com/iframe_api"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
   <script src="app.js"></script>
-  <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js')
-          .then(reg => console.log('PWA Service Worker registered:', reg.scope))
-          .catch(err => console.error('PWA SW registration failed:', err));
-      });
-    }
-  </script>
 </body>
 </html>

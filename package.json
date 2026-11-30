@@ -1,15 +1,8 @@
 {
   "name": "nexomusic",
-  "version": "1.0.0",
-  "description": "NexoMusic Backend Proxy",
-  "main": "server.js",
+  "private": true,
+  "description": "Static NexoMusic PWA. Library data lives in Supabase.",
   "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "@distube/ytdl-core": "^4.16.12",
-    "@supabase/supabase-js": "^2.106.1",
-    "play-dl": "^1.9.7",
-    "youtubei.js": "^17.0.1"
+    "start": "npx --yes serve . -p 3000"
   }
 }
