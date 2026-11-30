@@ -97,12 +97,27 @@ const S = {
 };
 
 // ── YouTube IFrame ────────────────────────────────────────────────────────────
+// If the user clicks a track before the YT API has loaded, store it here and
+// auto-play once onReady fires.
+let _pendingPlay = null;
+let _ytBlockedTimer = null;
+
 window.onYouTubeIframeAPIReady = () => {
   S.ytPlayer = new YT.Player('yt-player', {
     height: '1', width: '1',
     playerVars: { autoplay: 0, controls: 0, disablekb: 1, fs: 0, rel: 0 },
     events: {
-      onReady: () => { S.ytReady = true; ytVol(S.volume); },
+      onReady: () => {
+        S.ytReady = true;
+        ytVol(S.volume);
+        clearTimeout(_ytBlockedTimer);
+        // Auto-execute any play that was queued before YT finished loading
+        if (_pendingPlay) {
+          const { t, startTime } = _pendingPlay;
+          _pendingPlay = null;
+          playTrack(t, startTime);
+        }
+      },
       onStateChange: onYT,
     },
   });
@@ -401,7 +416,16 @@ async function playTrack(t, startTime = 0) {
       updateBtn();
       bgAudio.play().catch(() => {});
     } else {
-      toast('Player loading, please try again...');
+      // YT API hasn't finished loading yet — queue this track and auto-play when ready
+      _pendingPlay = { t, startTime };
+      toast('Starting player\u2026');
+      clearTimeout(_ytBlockedTimer);
+      _ytBlockedTimer = setTimeout(() => {
+        if (_pendingPlay && !S.ytReady) {
+          _pendingPlay = null;
+          toast('\u26a0\ufe0f YouTube player blocked. Disable your ad/VPN blocker and reload.');
+        }
+      }, 10000);
     }
   }
 
