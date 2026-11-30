@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NexoMusic</title>
-  <meta name="description" content="Search music, keep your library in Supabase, and play through YouTube." />
+  <meta name="description" content="Search music, save songs on this device, and keep playing in the background." />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -128,6 +128,7 @@
           <div class="library-tabs">
             <button class="lib-tab active" data-tab="playlists">Playlists</button>
             <button class="lib-tab" data-tab="recent">Recently Played</button>
+            <button class="lib-tab" data-tab="downloads">Downloads</button>
           </div>
           <div class="library-content" id="library-content"></div>
         </section>
@@ -226,6 +227,9 @@
         <button class="btn-ctrl" id="btn-repeat" title="Repeat">
           <svg viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
         </button>
+        <button class="btn-ctrl" id="btn-download" title="Download">
+          <svg id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12"/><polyline points="7 11 12 16 17 11"/><path d="M5 21h14"/></svg>
+        </button>
       </div>
       <div class="progress-bar-container">
         <span class="time-current" id="time-current">0:00</span>
@@ -261,6 +265,7 @@
     <div class="ctx-item ctx-has-sub" id="ctx-add-playlist">Add to Playlist ›
       <div class="ctx-submenu hidden" id="ctx-submenu"></div>
     </div>
+    <div class="ctx-item" id="ctx-download">Download</div>
     <div class="ctx-separator"></div>
     <div class="ctx-item" id="ctx-copy-link">Copy YouTube Link</div>
   </div>
@@ -308,13 +313,6 @@
   <!-- Toast -->
   <div class="toast hidden" id="toast"></div>
 
-  <!-- Two off-screen YouTube players. The idle one preloads the next song. -->
-  <div id="yt-player-container" aria-hidden="true">
-    <div id="yt-player-a"></div>
-    <div id="yt-player-b"></div>
-  </div>
-
-  <script src="https://www.youtube.com/iframe_api"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
   <script src="app.js"></script>
 </body>

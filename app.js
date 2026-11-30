@@ -1,6 +1,7 @@
 // NexoMusic — static PWA.
 // Library (likes, playlists, recents) is stored in the existing Supabase `profiles` table.
-// Search uses a public YouTube-compatible catalog. Playback uses the official YouTube IFrame Player.
+// Search uses a public Invidious catalog. Playback uses a real audio element so it
+// continues in the background, and songs can be saved on this device.
 
 const SUPABASE_URL = 'https://tzqbecfsgsevayycmgcv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_R8HCtLEznIitLNT9_M85TQ_i_uMeoBl';
@@ -48,177 +49,378 @@ const S = {
   current: null,
   view: 'home',
   currentPl: null,
-  ctxTrack: null,
-  ytReady: false
+  ctxTrack: null
 };
 
-// Two players: the idle one preloads the next video so skip feels immediate.
-const players = [null, null];
+// Two audio elements. The idle one preloads the next song so skip stays quick.
+// A real <audio> element keeps playing when the screen locks or the app is in the background.
+const audios = [0, 1].map(() => {
+  const a = new Audio();
+  a.preload = 'auto';
+  a.setAttribute('playsinline', '');
+  return a;
+});
 let active = 0;
 let cuedId = null;
-let readyCount = 0;
-let pendingPlay = null;
-let ytBlockedTimer = null;
+let playToken = 0;
 let errorSkips = 0;
 const standby = () => 1 - active;
+const blobUrls = new Map();
+const downloading = new Set();
+const downloadedIds = new Set();
+let downloadMeta = [];
+let dbPromise = null;
 
-window.onYouTubeIframeAPIReady = () => {
-  [0, 1].forEach(i => {
-    players[i] = new YT.Player(i === 0 ? 'yt-player-a' : 'yt-player-b', {
-      width: '320',
-      height: '180',
-      playerVars: {
-        autoplay: 0,
-        controls: 0,
-        disablekb: 1,
-        fs: 0,
-        rel: 0,
-        modestbranding: 1,
-        playsinline: 1,
-        iv_load_policy: 3,
-        origin: location.origin
-      },
-      events: {
-        onReady: () => {
-          readyCount += 1;
-          applyVolume(S.volume);
-          if (readyCount < 2) return;
-          S.ytReady = true;
-          clearTimeout(ytBlockedTimer);
-          if (pendingPlay) {
-            const job = pendingPlay;
-            pendingPlay = null;
-            playTrack(job.t, job.startTime);
-          }
-        },
-        onStateChange: e => onYT(i, e),
-        onError: () => onPlayerError(i)
-      }
+function openDB() {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open('nexomusic', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
     });
-  });
-};
-
-function onYT(i, e) {
-  if (i !== active || !S.ytReady) return;
-  const P = YT.PlayerState;
-  if (e.data === P.PLAYING) {
-    errorSkips = 0;
-    S.playing = true;
-    S.wantPlay = true;
-    updateBtn();
-    startLoop();
-    setSessionState('playing');
-    updateMediaPosition();
-    cueUpcoming();
-    refreshTrackRows();
-  } else if (e.data === P.PAUSED) {
-    if (S.wantPlay) return;
-    S.playing = false;
-    updateBtn();
-    setSessionState('paused');
-    refreshTrackRows();
-  } else if (e.data === P.ENDED) {
-    if (S.repeat) {
-      players[active].seekTo(0, true);
-      players[active].playVideo();
-    } else {
-      nextTrack();
-    }
   }
+  return dbPromise;
 }
 
-function onPlayerError(i) {
-  if (i !== active) {
-    cuedId = null;
-    return;
+function idbDone(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function loadDownloadIndex() {
+  const db = await openDB();
+  const rows = await idbDone(db.transaction('meta').objectStore('meta').getAll());
+  downloadMeta = Array.isArray(rows) ? rows : [];
+  downloadedIds.clear();
+  downloadMeta.forEach(row => downloadedIds.add(row.id));
+  updateDownloadBtn();
+}
+
+async function readBlob(id) {
+  const db = await openDB();
+  return idbDone(db.transaction('files').objectStore('files').get(id));
+}
+
+function blobUrl(id, blob) {
+  if (blobUrls.has(id)) return blobUrls.get(id);
+  const url = URL.createObjectURL(blob);
+  blobUrls.set(id, url);
+  return url;
+}
+
+async function saveDownload(track, blob, mime) {
+  const db = await openDB();
+  const meta = {
+    id: track.id,
+    title: track.title || 'Untitled',
+    artist: track.artist || '',
+    thumb: track.thumb || '',
+    duration: track.duration || '',
+    mime: mime || blob.type || 'audio/mp4',
+    savedAt: Date.now()
+  };
+  const tx = db.transaction(['meta', 'files'], 'readwrite');
+  tx.objectStore('meta').put(meta);
+  tx.objectStore('files').put(blob, track.id);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  downloadedIds.add(track.id);
+  downloadMeta = downloadMeta.filter(row => row.id !== track.id);
+  downloadMeta.unshift(meta);
+  updateDownloadBtn();
+  if (S.view === 'library') renderLibrary();
+}
+
+async function removeDownload(id) {
+  const db = await openDB();
+  const tx = db.transaction(['meta', 'files'], 'readwrite');
+  tx.objectStore('meta').delete(id);
+  tx.objectStore('files').delete(id);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  downloadedIds.delete(id);
+  downloadMeta = downloadMeta.filter(row => row.id !== id);
+  const url = blobUrls.get(id);
+  if (url) {
+    URL.revokeObjectURL(url);
+    blobUrls.delete(id);
   }
-  errorSkips += 1;
-  if (errorSkips > 4 || !S.queue.length) {
-    S.wantPlay = false;
-    S.playing = false;
-    updateBtn();
-    toast('YouTube blocked this video from playing here', true);
-    return;
+  updateDownloadBtn();
+  refreshTrackRows();
+  if (S.view === 'library') renderLibrary();
+}
+
+function fileName(track, mime) {
+  const ext = String(mime || '').includes('webm') ? 'webm' : 'm4a';
+  const base = String(track.title || 'song').replace(/[\\/:*?"<>|]+/g, '').trim() || 'song';
+  return `${base}.${ext}`;
+}
+
+async function resolveAudioUrl(id) {
+  let lastError = null;
+  for (const host of searchHosts) {
+    for (const itag of [140, 251]) {
+      const url = `${host}/latest_version?id=${encodeURIComponent(id)}&itag=${itag}&local=true`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      try {
+        const response = await fetch(url, { signal: ctrl.signal, headers: { Range: 'bytes=0-1' } });
+        const type = response.headers.get('content-type') || '';
+        if ((response.ok || response.status === 206) && (type.includes('audio') || type.includes('octet-stream'))) {
+          response.body?.cancel?.();
+          return url;
+        }
+        response.body?.cancel?.();
+        lastError = new Error('No audio from ' + host);
+      } catch (err) {
+        lastError = err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
-  toast('Skipping a video that can’t be embedded');
-  nextTrack();
+  throw lastError || new Error('Audio unavailable');
+}
+
+async function prepareSource(track) {
+  const blob = await readBlob(track.id);
+  if (blob && blob.size > 1000) return { src: blobUrl(track.id, blob), local: true };
+  const src = await resolveAudioUrl(track.id);
+  return { src, local: false };
 }
 
 function player() {
-  return players[active];
+  return audios[active];
 }
 
-function safeCall(p, fn, fallback) {
-  try {
-    if (p && typeof p[fn] === 'function') return p[fn]();
-  } catch (_) {}
-  return fallback;
+function mediaTime() {
+  const time = player()?.currentTime;
+  return Number.isFinite(time) ? time : 0;
+}
+
+function mediaDur() {
+  const dur = player()?.duration;
+  return Number.isFinite(dur) ? dur : 0;
 }
 
 function applyVolume(v) {
   S.volume = Math.max(0, Math.min(100, v));
   $('volume-fill').style.width = S.volume + '%';
   $('volume-thumb').style.left = S.volume + '%';
-  players.forEach(p => {
-    if (!p || typeof p.setVolume !== 'function') return;
-    p.setVolume(S.volume);
-    if (S.muted) p.mute();
-    else p.unMute();
+  audios.forEach(a => {
+    a.volume = S.volume / 100;
+    a.muted = S.muted;
   });
 }
 
+function updateDownloadBtn() {
+  const btn = $('btn-download');
+  if (!btn) return;
+  const on = !!(S.current && downloadedIds.has(S.current.id));
+  btn.classList.toggle('downloaded', on);
+  btn.classList.toggle('busy', !!(S.current && downloading.has(S.current.id)));
+  btn.title = on ? 'Remove download' : 'Download';
+}
+
+function onEnginePlaying(i) {
+  if (i !== active) return;
+  errorSkips = 0;
+  S.playing = true;
+  S.wantPlay = true;
+  updateBtn();
+  startLoop();
+  setSessionState('playing');
+  updateMediaPosition();
+  cueUpcoming();
+  refreshTrackRows();
+}
+
+function onEnginePause(i) {
+  if (i !== active) return;
+  const el = audios[i];
+  if (el.ended) return;
+  if (S.wantPlay && document.visibilityState === 'hidden') {
+    el.play().catch(() => {});
+    return;
+  }
+  if (S.wantPlay) return;
+  S.playing = false;
+  updateBtn();
+  setSessionState('paused');
+  refreshTrackRows();
+}
+
+function onEngineEnded(i) {
+  if (i !== active) return;
+  if (S.repeat) {
+    audios[i].currentTime = 0;
+    audios[i].play().catch(() => {});
+    return;
+  }
+  nextTrack();
+}
+
+function onAudioFail() {
+  errorSkips += 1;
+  if (errorSkips > 4 || !S.queue.length) {
+    S.wantPlay = false;
+    S.playing = false;
+    updateBtn();
+    toast('Could not play this song', true);
+    return;
+  }
+  toast('Skipping a song that would not load');
+  nextTrack();
+}
+
+audios.forEach((el, i) => {
+  el.addEventListener('playing', () => onEnginePlaying(i));
+  el.addEventListener('pause', () => onEnginePause(i));
+  el.addEventListener('ended', () => onEngineEnded(i));
+  el.addEventListener('error', () => {
+    if (i !== active) {
+      cuedId = null;
+      return;
+    }
+    onAudioFail();
+  });
+});
+
 function cueUpcoming() {
-  if (!S.ytReady || !S.queue.length) return;
+  if (!S.queue.length) return;
   S.plannedNext = pickNextIndex();
   const next = S.queue[S.plannedNext];
   if (!next || next.id === S.current?.id) return;
-  const idle = players[standby()];
-  if (!idle || typeof idle.cueVideoById !== 'function') return;
   if (cuedId === next.id) return;
-  cuedId = next.id;
-  idle.cueVideoById(next.id);
+  const token = next.id;
+  cuedId = token;
+  prepareSource(next).then(found => {
+    if (cuedId !== token) return;
+    const idle = audios[standby()];
+    idle.src = found.src;
+    idle.load();
+  }).catch(() => {
+    if (cuedId === token) cuedId = null;
+  });
 }
 
-function playTrack(t, startTime = 0) {
+async function playTrack(t, startTime = 0) {
   if (!t?.id) return;
+  const token = ++playToken;
   S.current = t;
   S.wantPlay = true;
   S.playing = true;
   updateBtn();
   updateNP();
+  updateDownloadBtn();
   addRecent(t);
   refreshTrackRows();
 
-  if (!S.ytReady) {
-    pendingPlay = { t, startTime };
-    toast('Starting player…');
-    clearTimeout(ytBlockedTimer);
-    ytBlockedTimer = setTimeout(() => {
-      if (pendingPlay && !S.ytReady) {
-        pendingPlay = null;
-        toast('YouTube player blocked. Disable the blocker and reload.', true);
-      }
-    }, 10000);
-    return;
-  }
-
-  const canSwap = startTime <= 0 && cuedId === t.id && players[standby()];
+  const canSwap = startTime <= 0 && cuedId === t.id && audios[standby()].readyState >= 2;
   if (canSwap) {
     const prev = active;
     active = standby();
     cuedId = null;
+    audios[prev].pause();
     applyVolume(S.volume);
-    players[active].playVideo();
-    if (players[prev] && typeof players[prev].pauseVideo === 'function') players[prev].pauseVideo();
-  } else {
-    cuedId = null;
-    applyVolume(S.volume);
-    const other = players[standby()];
-    if (other && typeof other.pauseVideo === 'function') other.pauseVideo();
-    if (startTime > 0) player().loadVideoById({ videoId: t.id, startSeconds: startTime });
-    else player().loadVideoById(t.id);
+    try {
+      await audios[active].play();
+    } catch (err) {
+      if (err?.name === 'NotAllowedError') {
+        S.playing = false;
+        S.wantPlay = false;
+        updateBtn();
+        return;
+      }
+      onAudioFail();
+    }
+    acquireWakeLock();
+    return;
   }
+
+  cuedId = null;
+  let found;
+  try {
+    found = await prepareSource(t);
+  } catch (_) {
+    if (token !== playToken) return;
+    onAudioFail();
+    return;
+  }
+  if (token !== playToken) return;
+
+  audios[standby()].pause();
+  const el = audios[active];
+  applyVolume(S.volume);
+  const start = () => {
+    if (token !== playToken) return;
+    if (startTime > 0 && Number.isFinite(el.duration)) {
+      el.currentTime = Math.min(startTime, Math.max(0, el.duration - 0.5));
+    }
+    el.play().catch(err => {
+      if (token !== playToken) return;
+      if (err?.name === 'NotAllowedError') {
+        S.playing = false;
+        S.wantPlay = false;
+        updateBtn();
+        return;
+      }
+      onAudioFail();
+    });
+  };
+  el.src = found.src;
+  if (el.readyState >= 1) start();
+  else el.addEventListener('loadedmetadata', start, { once: true });
   acquireWakeLock();
+}
+
+async function downloadTrack(track) {
+  if (!track?.id || downloading.has(track.id)) return;
+  if (downloadedIds.has(track.id)) {
+    await removeDownload(track.id);
+    toast('Removed from this device');
+    refreshTrackRows();
+    return;
+  }
+  downloading.add(track.id);
+  updateDownloadBtn();
+  refreshTrackRows();
+  toast('Downloading…');
+  try {
+    const url = await resolveAudioUrl(track.id);
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Download failed');
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('Empty file');
+    const mime = blob.type || 'audio/mp4';
+    await saveDownload(track, blob, mime);
+    const fileUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = fileUrl;
+    link.download = fileName(track, mime);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(fileUrl), 4000);
+    toast('Saved on this device');
+  } catch (_) {
+    toast('Could not download this song', true);
+  } finally {
+    downloading.delete(track.id);
+    updateDownloadBtn();
+    refreshTrackRows();
+  }
 }
 
 function playQueue(tracks, idx) {
@@ -252,9 +454,9 @@ function nextTrack() {
 
 function prevTrack() {
   if (!S.queue.length) return;
-  const cur = safeCall(player(), 'getCurrentTime', 0);
+  const cur = mediaTime();
   if (cur > 3) {
-    player().seekTo(0, true);
+    player().currentTime = 0;
     return;
   }
   S.queueIdx = (S.queueIdx - 1 + S.queue.length) % S.queue.length;
@@ -271,8 +473,8 @@ function setSessionState(state) {
 
 function updateMediaPosition() {
   if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
-  const dur = safeCall(player(), 'getDuration', 0);
-  const cur = safeCall(player(), 'getCurrentTime', 0);
+  const dur = mediaDur();
+  const cur = mediaTime();
   if (!(dur > 0)) return;
   const position = Math.min(Math.max(0, cur), dur);
   try {
@@ -299,18 +501,18 @@ function updateNP() {
     artwork
   });
   const actions = [
-    ['play', () => { S.wantPlay = true; player()?.playVideo(); }],
-    ['pause', () => { S.wantPlay = false; player()?.pauseVideo(); S.playing = false; updateBtn(); }],
+    ['play', () => { S.wantPlay = true; player()?.play().catch(() => {}); }],
+    ['pause', () => { S.wantPlay = false; player()?.pause(); S.playing = false; updateBtn(); }],
     ['previoustrack', prevTrack],
     ['nexttrack', nextTrack],
     ['seekto', details => {
       if (details.seekTime == null || !player()) return;
-      player().seekTo(details.seekTime, true);
+      player().currentTime = details.seekTime;
       setTimeout(updateMediaPosition, 200);
     }],
     ['stop', () => {
       S.wantPlay = false;
-      player()?.pauseVideo();
+      player()?.pause();
       S.playing = false;
       updateBtn();
       setSessionState('none');
@@ -335,8 +537,12 @@ function releaseWakeLock() {
   wakeLock = null;
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') savePlaybackState();
-  else if (S.playing) acquireWakeLock();
+  if (document.visibilityState === 'hidden') {
+    savePlaybackState();
+    if (S.wantPlay && player()?.paused) player().play().catch(() => {});
+    return;
+  }
+  if (S.playing) acquireWakeLock();
 });
 
 // ── Progress + volume ─────────────────────────────────────────────────────────
@@ -355,8 +561,8 @@ function startLoop() {
   clearInterval(loopId);
   loopId = setInterval(() => {
     if (!S.playing || draggingProgress) return;
-    const dur = safeCall(player(), 'getDuration', 0);
-    const cur = safeCall(player(), 'getCurrentTime', 0);
+    const dur = mediaDur();
+    const cur = mediaTime();
     if (!dur) return;
     updateProgressUI((cur / dur) * 100, cur, dur);
     updateMediaPosition();
@@ -372,7 +578,7 @@ function progressPct(e) {
 
 $('progress-bar').addEventListener('pointerdown', e => {
   if (!S.current) return;
-  dragDuration = safeCall(player(), 'getDuration', 0);
+  dragDuration = mediaDur();
   if (!dragDuration) return;
   draggingProgress = true;
   $('progress-bar').setPointerCapture(e.pointerId);
@@ -384,7 +590,7 @@ $('progress-bar').addEventListener('pointerup', e => {
   draggingProgress = false;
   $('progress-bar').releasePointerCapture(e.pointerId);
   const pct = progressPct(e);
-  player()?.seekTo(pct * dragDuration, true);
+  if (player()) player().currentTime = pct * dragDuration;
   setTimeout(updateMediaPosition, 200);
 });
 
@@ -417,7 +623,7 @@ $('btn-play-pause').addEventListener('click', () => {
     S.wantPlay = false;
     S.playing = false;
     updateBtn();
-    player()?.pauseVideo();
+    player()?.pause();
     releaseWakeLock();
     return;
   }
@@ -430,9 +636,10 @@ $('btn-play-pause').addEventListener('click', () => {
   S.wantPlay = true;
   S.playing = true;
   updateBtn();
-  player()?.playVideo();
+  player()?.play().catch(() => {});
   acquireWakeLock();
 });
+$('btn-download').addEventListener('click', () => { if (S.current) downloadTrack(S.current); });
 $('btn-next').addEventListener('click', nextTrack);
 $('btn-prev').addEventListener('click', prevTrack);
 $('btn-shuffle').addEventListener('click', function () {
@@ -579,10 +786,15 @@ function renderList(container, tracks, queue) {
       <div class="tr-thumb">${thumbHTML(t)}</div>
       <div class="tr-info"><div class="tr-title">${esc(t.title)}</div><div class="tr-artist">${esc(t.artist)}</div></div>
       <div class="tr-right">
+        <button class="tr-dl${downloadedIds.has(t.id) ? ' downloaded' : ''}${downloading.has(t.id) ? ' busy' : ''}" title="${downloadedIds.has(t.id) ? 'Remove download' : 'Download'}" ${downloading.has(t.id) ? 'disabled' : ''}>&#8595;</button>
         <button class="tr-like${liked ? ' liked' : ''}" title="Like">&#9829;</button>
         <span class="tr-duration">${esc(t.duration)}</span>
         <button class="tr-more" title="More">&#8943;</button>
       </div>`;
+    row.querySelector('.tr-dl').addEventListener('click', e => {
+      e.stopPropagation();
+      downloadTrack(t);
+    });
     row.querySelector('.tr-like').addEventListener('click', e => {
       e.stopPropagation();
       toggleLike(t, row.querySelector('.tr-like'));
@@ -592,7 +804,7 @@ function renderList(container, tracks, queue) {
       showCtx(e, t);
     });
     row.addEventListener('click', e => {
-      if (e.target.closest('.tr-like, .tr-more')) return;
+      if (e.target.closest('.tr-like, .tr-more, .tr-dl')) return;
       playQueue(queue, i);
     });
     container.appendChild(row);
@@ -608,6 +820,14 @@ function mkCard(t) {
 
 function refreshTrackRows() {
   document.querySelectorAll('.track-row[data-track-id]').forEach(row => {
+    const dl = row.querySelector('.tr-dl');
+    if (dl) {
+      const saved = downloadedIds.has(row.dataset.trackId);
+      const busy = downloading.has(row.dataset.trackId);
+      dl.classList.toggle('downloaded', saved);
+      dl.disabled = busy;
+      dl.title = saved ? 'Remove download' : 'Download';
+    }
     const playing = S.current?.id === row.dataset.trackId;
     row.classList.toggle('playing', playing);
     const numEl = row.querySelector('.tr-num');
@@ -739,6 +959,12 @@ function renderLibTab(tab) {
       `<div class="track-row" data-pl="${i}"><div class="tr-num">${i + 1}</div><div class="tr-thumb">🎵</div><div class="tr-info"><div class="tr-title">${esc(pl.name)}</div><div class="tr-artist">${pl.tracks.length} songs</div></div><div class="tr-right"></div></div>`
     ).join('');
     el.querySelectorAll('.track-row').forEach(r => r.addEventListener('click', () => openPlaylist(+r.dataset.pl)));
+  } else if (tab === 'downloads') {
+    if (!downloadMeta.length) {
+      el.innerHTML = '<div class="empty-state"><div class="empty-icon">↓</div><h3>No downloads yet</h3><p>Save a song to play it offline and with the screen off</p></div>';
+      return;
+    }
+    renderList(el, downloadMeta, downloadMeta);
   } else if (!S.recent.length) {
     el.innerHTML = '<div class="empty-state"><div class="empty-icon">🕒</div><h3>Nothing played yet</h3></div>';
   } else {
@@ -827,6 +1053,7 @@ function showCtx(e, t) {
   ctx.style.left = x + 'px';
   ctx.style.top = y + 'px';
   $('ctx-like').textContent = S.liked.some(l => l.id === t.id) ? 'Unlike' : 'Like';
+  $('ctx-download').textContent = downloadedIds.has(t.id) ? 'Remove download' : 'Download';
   const sub = $('ctx-submenu');
   sub.innerHTML = S.playlists.length
     ? S.playlists.map((pl, i) => `<div class="ctx-item" data-pl="${i}">${esc(pl.name)}</div>`).join('')
@@ -856,6 +1083,7 @@ $('ctx-add-queue').addEventListener('click', () => {
   hideCtx();
 });
 $('ctx-like').addEventListener('click', () => { if (S.ctxTrack) toggleLike(S.ctxTrack, null); hideCtx(); });
+$('ctx-download').addEventListener('click', () => { if (S.ctxTrack) downloadTrack(S.ctxTrack); hideCtx(); });
 $('ctx-add-playlist').addEventListener('click', e => { e.stopPropagation(); $('ctx-submenu').classList.toggle('hidden'); });
 $('ctx-copy-link').addEventListener('click', async () => {
   if (S.ctxTrack) {

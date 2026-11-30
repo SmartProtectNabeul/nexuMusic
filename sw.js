@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nexomusic-v12';
+const CACHE_NAME = 'nexomusic-v13';
 const ASSETS = [
   './',
   './index.html',
