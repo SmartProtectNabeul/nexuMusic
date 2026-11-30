@@ -1,11 +1,87 @@
-const API_BASE = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-  ? 'http://localhost:3000'
-  : 'https://nexumusic.onrender.com';
+const IS_LOCAL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+const API_BASE = IS_LOCAL ? 'http://localhost:3000' : '';
 
 async function apiFetch(path) {
   const r = await fetch(API_BASE + path);
   if (!r.ok) throw new Error(`API error ${r.status}`);
   return r.json();
+}
+
+// ── Client-side InnerTube (YouTube) Search ────────────────────────────────────
+// Works on any static host (GitHub Pages, Netlify, etc.) — no backend needed.
+const INNERTUBE_KEY  = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
+const INNERTUBE_CTX  = { client: { clientName:'WEB', clientVersion:'2.20240101.00.00', hl:'en', gl:'US' } };
+
+function itGetText(o) {
+  if (!o) return '';
+  if (o.simpleText) return o.simpleText;
+  if (o.runs) return o.runs.map(r => r.text).join('');
+  return '';
+}
+function itParseDur(str) {
+  if (!str) return 0;
+  const p = str.split(':').map(Number);
+  if (p.length === 2) return p[0]*60 + p[1];
+  if (p.length === 3) return p[0]*3600 + p[1]*60 + p[2];
+  return 0;
+}
+function itVideoToTrack(v) {
+  if (!v || !v.videoId) return null;
+  const thumbs = v.thumbnail?.thumbnails || [];
+  return {
+    videoId:       v.videoId,
+    title:         itGetText(v.title),
+    author:        itGetText(v.ownerText || v.shortBylineText),
+    thumbnail:     thumbs.slice(-1)[0]?.url || '',
+    lengthSeconds: itParseDur(itGetText(v.lengthText)),
+  };
+}
+
+async function ytSearchClient(q, params = 'EgIQAQ%3D%3D') {
+  const itUrl = `https://www.youtube.com/youtubei/v1/search?key=${INNERTUBE_KEY}&prettyPrint=false`;
+  const body  = JSON.stringify({ context: INNERTUBE_CTX, query: q, params });
+
+  // Try direct fetch first (works if YT sends CORS headers for this endpoint)
+  let raw;
+  try {
+    const r = await fetch(itUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    if (r.ok) raw = await r.json();
+  } catch(_) {}
+
+  // Fallback: route through allorigins CORS proxy
+  if (!raw) {
+    const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(itUrl)}`;
+    const r = await fetch(proxyUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    if (!r.ok) throw new Error('Search unavailable');
+    raw = await r.json();
+  }
+
+  const contents =
+    raw?.contents
+      ?.twoColumnSearchResultsRenderer
+      ?.primaryContents
+      ?.sectionListRenderer
+      ?.contents || [];
+
+  const tracks = [];
+  for (const section of contents) {
+    for (const item of (section?.itemSectionRenderer?.contents || [])) {
+      if (item.videoRenderer) {
+        const t = itVideoToTrack(item.videoRenderer);
+        if (t) tracks.push(t);
+      }
+    }
+    if (tracks.length >= 25) break;
+  }
+  return tracks;
 }
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -236,9 +312,16 @@ async function doSearch(q) {
   const res=$('search-results'), load=$('search-loading'), emp=$('search-empty');
   res.innerHTML=''; emp.classList.add('hidden'); load.classList.remove('hidden');
   try {
-    const data = await apiFetch(`/api/search?q=${encodeURIComponent(q)}`);
+    // On localhost: use our local backend proxy for reliability
+    // On GitHub Pages / any static host: search directly via InnerTube client-side
+    let items;
+    if (IS_LOCAL) {
+      const data = await apiFetch(`/api/search?q=${encodeURIComponent(q)}`);
+      items = Array.isArray(data) ? data : [];
+    } else {
+      items = await ytSearchClient(q);
+    }
     load.classList.add('hidden');
-    const items = Array.isArray(data) ? data : [];
     if(!items.length){ emp.classList.remove('hidden'); return; }
     const tracks = items.map(toTrack).filter(t=>t.id);
     $('results-count').textContent=`${tracks.length} results`;
@@ -551,8 +634,13 @@ function renderRecent() {
 async function loadTrending() {
   const el=$('trending-tracks'); el.innerHTML='<div class="spinner" style="margin:20px auto"></div>';
   try {
-    const data=await apiFetch('/api/trending');
-    const arr=Array.isArray(data)?data:[];
+    let arr;
+    if (IS_LOCAL) {
+      const data = await apiFetch('/api/trending');
+      arr = Array.isArray(data) ? data : [];
+    } else {
+      arr = await ytSearchClient('Top Hits Music 2024');
+    }
     if(!arr.length) throw new Error('empty');
     const tracks=arr.slice(0,8).map(toTrack).filter(t=>t.id);
     el.innerHTML=''; tracks.forEach((t,i)=>{ const c=mkCard(t); c.addEventListener('click',()=>playQueue(tracks,i)); el.appendChild(c); });
