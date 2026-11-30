@@ -124,24 +124,12 @@ window.onYouTubeIframeAPIReady = () => {
 };
 function onYT(e) {
   const P = YT.PlayerState;
-  if (e.data === P.ENDED)    { S.repeat ? S.ytPlayer.seekTo(0) : nextTrack(); }
-  if (e.data === P.PLAYING)  { 
-    const expectedDur = S.current && S.current.duration ? S.current.duration.split(':').reduce((acc, time) => (60 * acc) + Number(time), 0) : 0;
-    const actualDur = S.ytPlayer.getDuration() || 0;
-    
-    // If durations differ by > 15s and it's not a short track, it's likely an ad.
-    if (expectedDur > 0 && actualDur > 0 && Math.abs(expectedDur - actualDur) > 15) {
-      S.ytPlayer.mute();
-      S.ytPlayer.setPlaybackRate(16.0); // fallback for unskippable ads
-      S.ytPlayer.seekTo(actualDur); // skip ad instantly
-      return; // Do not update UI or set playing=true yet
-    }
-    
-    // It's the real song
+  if (e.data === P.ENDED)   { S.repeat ? S.ytPlayer.seekTo(0) : nextTrack(); }
+  if (e.data === P.PLAYING) {
+    // Always unmute and restore normal speed — music is playing
     S.ytPlayer.unMute();
     S.ytPlayer.setPlaybackRate(1.0);
-
-    S.playing = true;  updateBtn(); startLoop(); 
+    S.playing = true; updateBtn(); startLoop();
     if ('mediaSession' in navigator) {
       navigator.mediaSession.playbackState = 'playing';
       updateMediaPosition();
@@ -149,8 +137,8 @@ function onYT(e) {
     bgAudio.play().catch(()=>{});
     refreshTrackRows();
   }
-  if (e.data === P.PAUSED || e.data === P.BUFFERING) { 
-    S.playing = false; updateBtn(); 
+  if (e.data === P.PAUSED || e.data === P.BUFFERING) {
+    S.playing = false; updateBtn();
     if (e.data === P.PAUSED && 'mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
     refreshTrackRows();
   }
@@ -405,8 +393,9 @@ async function playTrack(t, startTime = 0) {
     bgAudio.play().catch(() => {});
   } else {
     if (S.ytReady) {
-      S.ytPlayer.pauseVideo(); // Prevent previous song audio bleeding while new video loads
-      S.ytPlayer.mute(); // Mute immediately to hide any pre-roll ads before P.PLAYING check
+      S.ytPlayer.pauseVideo(); // stop previous track
+      // Load the new video — loadVideoById auto-starts playback
+      // onYT will handle unmuting when P.PLAYING fires
       if (startTime > 0) {
         S.ytPlayer.loadVideoById({ videoId: t.id, startSeconds: startTime });
       } else {
