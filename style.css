@@ -206,7 +206,7 @@ html, body { height: 100%; font-family: 'Inter', sans-serif; background: var(--b
 .volume-thumb { position: absolute; top: 50%; transform: translate(-50%, -50%); width: 10px; height: 10px; background: var(--text-primary); border-radius: 50%; pointer-events: none; }
 
 /* ===== CONTEXT MENU ===== */
-.context-menu { position: fixed; background: #2a2a3e; border: 1px solid var(--border); border-radius: 10px; padding: 6px; z-index: 500; min-width: 200px; max-width: calc(100vw - 24px); box-shadow: 0 12px 40px rgba(0,0,0,0.6); }
+.context-menu { position: fixed; background: #2a2a3e; border: 1px solid var(--border); border-radius: 10px; padding: 6px; z-index: 500; min-width: 200px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,0.6); }
 .ctx-item { padding: 10px 14px; border-radius: 6px; font-size: 13px; cursor: pointer; transition: background .15s; position: relative; }
 .ctx-item:hover { background: var(--bg-hover); }
 .ctx-separator { height: 1px; background: var(--border); margin: 6px 0; }
@@ -235,8 +235,8 @@ html, body { height: 100%; font-family: 'Inter', sans-serif; background: var(--b
 .toast { position: fixed; bottom: calc(var(--player-h) + 16px); left: 50%; transform: translateX(-50%); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 50px; padding: 10px 22px; font-size: 13px; font-weight: 500; z-index: 200; box-shadow: 0 8px 30px rgba(0,0,0,0.5); animation: fadeIn .2s ease; }
 .toast.error { border-color: #e74c3c; color: #e74c3c; }
 
-/* Players stay in the layout (opacity 0) so the browser keeps them alive for background audio. */
-#yt-player-container { position: fixed; width: 320px; height: 180px; left: 0; bottom: 0; opacity: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+/* Players stay in the layout off-viewport so the browser keeps them ready as fallback without visual bleed. */
+#yt-player-container { position: fixed; width: 320px; height: 180px; left: -9999px; bottom: 0; opacity: 0; pointer-events: none; z-index: -1; overflow: hidden; }
 
 /* ===== ANIMATIONS ===== */
 @keyframes fadeIn { from { opacity: 0; transform: translateX(-50%) translateY(6px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }

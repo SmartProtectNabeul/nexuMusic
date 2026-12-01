@@ -8,6 +8,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const ROOT = __dirname;
 const YTDLP = path.join(ROOT, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
 const INVIDIOUS_HOST = 'https://yt.chocolatemoo53.com';
+const urlCache = new Map();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -45,7 +46,7 @@ function resolveFromYtDlp(id) {
     execFile(
       YTDLP,
       ['-f', '140/bestaudio[ext=m4a]/bestaudio', '-g', '--no-playlist', `https://www.youtube.com/watch?v=${id}`],
-      { timeout: 15000 },
+      { timeout: 25000 },
       (err, stdout) => {
         if (err) return reject(err);
         const url = String(stdout || '').trim().split(/\r?\n/)[0];
@@ -56,6 +57,12 @@ function resolveFromYtDlp(id) {
   });
 }
 
+async function fetchUpstream(url, rangeHeader) {
+  const headers = {};
+  if (rangeHeader) headers.Range = rangeHeader;
+  return fetch(url, { headers });
+}
+
 async function handleAudio(req, res, id) {
   if (!/^[A-Za-z0-9_-]{6,20}$/.test(id)) {
     res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -63,18 +70,45 @@ async function handleAudio(req, res, id) {
     return;
   }
   try {
-    let resolved;
-    try {
-      resolved = await resolveFromInvidious(id);
-    } catch (_) {
-      resolved = await resolveFromYtDlp(id);
+    const range = req.headers.range;
+    let resolved = urlCache.get(id);
+    if (resolved && resolved.exp <= Date.now()) {
+      urlCache.delete(id);
+      resolved = null;
     }
-    const headers = {};
-    if (req.headers.range) headers.Range = req.headers.range;
-    const upstream = await fetch(resolved.url, { headers });
-    if (!upstream.ok && upstream.status !== 206) {
-      throw new Error(`Upstream ${upstream.status}`);
+
+    let upstream = null;
+    if (resolved) {
+      upstream = await fetchUpstream(resolved.url, range);
+      if (!upstream.ok && upstream.status !== 206) {
+        urlCache.delete(id);
+        upstream = null;
+      }
     }
+
+    if (!upstream) {
+      try {
+        const inv = await resolveFromInvidious(id);
+        const attempt = await fetchUpstream(inv.url, range);
+        if (attempt.ok || attempt.status === 206) {
+          resolved = { ...inv, exp: Date.now() + 15 * 60 * 1000 };
+          urlCache.set(id, resolved);
+          upstream = attempt;
+        }
+      } catch (_) {}
+    }
+
+    if (!upstream) {
+      const ytd = await resolveFromYtDlp(id);
+      const attempt = await fetchUpstream(ytd.url, range);
+      if (!attempt.ok && attempt.status !== 206) {
+        throw new Error(`Upstream ${attempt.status}`);
+      }
+      resolved = { ...ytd, exp: Date.now() + 15 * 60 * 1000 };
+      urlCache.set(id, resolved);
+      upstream = attempt;
+    }
+
     const outHeaders = {
       'Content-Type': upstream.headers.get('content-type') || resolved.type.split(';')[0] || 'audio/mp4',
       'Accept-Ranges': 'bytes',
@@ -84,9 +118,13 @@ async function handleAudio(req, res, id) {
     const cr = upstream.headers.get('content-range');
     if (cl) outHeaders['Content-Length'] = cl;
     if (cr) outHeaders['Content-Range'] = cr;
+    if (!upstream.body) throw new Error('Empty upstream body');
     setCors(res);
     res.writeHead(upstream.status, outHeaders);
-    Readable.fromWeb(upstream.body).pipe(res);
+    const bodyStream = Readable.fromWeb(upstream.body);
+    bodyStream.on('error', () => { if (!res.destroyed) res.destroy(); });
+    res.on('close', () => { if (!bodyStream.destroyed) bodyStream.destroy(); });
+    bodyStream.pipe(res);
   } catch (err) {
     setCors(res);
     res.writeHead(502, { 'Content-Type': 'application/json' });
@@ -95,7 +133,15 @@ async function handleAudio(req, res, id) {
 }
 
 function serveStatic(res, reqPath) {
-  const clean = reqPath === '/' ? '/index.html' : reqPath.split('?')[0];
+  let decoded;
+  try {
+    decoded = decodeURIComponent(reqPath.split('?')[0]);
+  } catch (_) {
+    res.writeHead(400);
+    res.end('Bad request');
+    return;
+  }
+  const clean = decoded === '/' ? '/index.html' : decoded;
   const filePath = path.resolve(ROOT, '.' + clean);
   if (!filePath.startsWith(ROOT + path.sep) && filePath !== path.join(ROOT, 'index.html')) {
     res.writeHead(403);

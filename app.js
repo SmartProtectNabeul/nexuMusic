@@ -157,13 +157,22 @@ async function removeDownload(id) {
   if (S.view === 'library') renderLibrary();
 }
 
+let hasSameOriginApi = false;
 function getProxyBase() {
   const custom = (localStorage.getItem('nx_proxyUrl') || '').trim().replace(/\/+$/, '');
   if (custom) return custom;
-  if (location.protocol.startsWith('http') && !location.hostname.endsWith('github.io')) {
-    return location.origin;
-  }
+  if (hasSameOriginApi) return location.origin;
   return '';
+}
+async function detectSameOriginApi() {
+  if (!location.protocol.startsWith('http') || location.hostname.endsWith('github.io')) return;
+  try {
+    const r = await fetch('./api/health', { cache: 'no-store' });
+    if (r.ok) {
+      const j = await r.json().catch(() => null);
+      if (j?.ok) hasSameOriginApi = true;
+    }
+  } catch (_) {}
 }
 
 function canPlayOpus() {
@@ -212,14 +221,9 @@ async function resolveAudioUrl(id) {
 }
 
 async function fetchAudioBlob(track) {
-  const proxyBase = getProxyBase();
   const candidates = [];
-  if (proxyBase) {
-    const endpoint = proxyBase.endsWith('/api/audio')
-      ? `${proxyBase}?id=${encodeURIComponent(track.id)}`
-      : `${proxyBase}/api/audio?id=${encodeURIComponent(track.id)}`;
-    candidates.push(endpoint);
-  }
+  const proxied = proxyAudioUrl(track.id);
+  if (proxied) candidates.push(proxied);
   let directErr = null;
   for (const url of candidates) {
     try {
@@ -553,6 +557,14 @@ function startYTTrack(t, startTime = 0) {
   }
 }
 
+function proxyAudioUrl(id) {
+  const proxyBase = getProxyBase();
+  if (!proxyBase) return '';
+  return proxyBase.endsWith('/api/audio')
+    ? `${proxyBase}?id=${encodeURIComponent(id)}`
+    : `${proxyBase}/api/audio?id=${encodeURIComponent(id)}`;
+}
+
 async function playTrack(t, startTime = 0) {
   if (!t?.id) return;
   const token = ++playToken;
@@ -581,7 +593,14 @@ async function playTrack(t, startTime = 0) {
     return;
   }
 
-  // 2. Use pre-resolved or freshly resolved audio URL so background PWA playback stays alive
+  // 2. If an offline/audio server or worker is configured, stream through it so 100% of songs stay in <audio>
+  const proxied = proxyAudioUrl(t.id);
+  if (proxied) {
+    startAudioSource(proxied, startTime, token);
+    return;
+  }
+
+  // 3. Otherwise use pre-resolved or freshly resolved Invidious audio URL for background PWA playback
   if (cuedAudio?.id === t.id && cuedAudio.src) {
     const src = cuedAudio.src;
     cuedAudio = null;
@@ -595,7 +614,7 @@ async function playTrack(t, startTime = 0) {
     startAudioSource(url, startTime, token);
   } catch (_) {
     if (token !== playToken) return;
-    // 3. Fallback to official YouTube IFrame Player if stream API fails
+    // 4. Fallback to official YouTube IFrame Player if stream API fails
     startYTTrack(t, startTime);
   }
 }
@@ -605,26 +624,26 @@ function startAudioSource(src, startTime, token) {
   pendingPlay = null;
   players.forEach(p => { try { p?.pauseVideo?.(); } catch (_) {} });
   applyVolume(S.volume);
-  audioEl.src = src;
-  const start = () => {
-    if (token !== playToken || engine !== 'audio') return;
-    if (startTime > 0 && Number.isFinite(audioEl.duration)) {
-      audioEl.currentTime = Math.min(startTime, Math.max(0, audioEl.duration - 0.5));
-    }
-    audioEl.play().catch(err => {
-      if (token !== playToken) return;
-      if (err?.name === 'NotAllowedError') {
-        S.playing = false;
-        S.wantPlay = false;
-        updateBtn();
-        return;
+  if (startTime > 0) {
+    audioEl.addEventListener('loadedmetadata', () => {
+      if (token !== playToken || engine !== 'audio') return;
+      if (Number.isFinite(audioEl.duration)) {
+        audioEl.currentTime = Math.min(startTime, Math.max(0, audioEl.duration - 0.5));
       }
-      if (navigator.onLine && S.ytReady) startYTTrack(S.current, startTime);
-      else onAudioFail();
-    });
-  };
-  if (audioEl.readyState >= 1) start();
-  else audioEl.addEventListener('loadedmetadata', start, { once: true });
+    }, { once: true });
+  }
+  audioEl.src = src;
+  audioEl.play().catch(err => {
+    if (token !== playToken) return;
+    if (err?.name === 'NotAllowedError') {
+      S.playing = false;
+      S.wantPlay = false;
+      updateBtn();
+      return;
+    }
+    if (navigator.onLine && S.ytReady) startYTTrack(S.current, startTime);
+    else onAudioFail();
+  });
 }
 
 function playQueue(tracks, idx) {
@@ -1334,7 +1353,12 @@ $('ctx-add-queue').addEventListener('click', () => {
   hideCtx();
 });
 $('ctx-like').addEventListener('click', () => { if (S.ctxTrack) toggleLike(S.ctxTrack, null); hideCtx(); });
-$('ctx-add-playlist').addEventListener('click', e => { e.stopPropagation(); $('ctx-submenu').classList.toggle('hidden'); });
+$('ctx-add-playlist').addEventListener('click', e => {
+  e.stopPropagation();
+  $('ctx-submenu').classList.toggle('hidden');
+  const top = Math.max(12, Math.min(parseFloat(ctx.style.top) || 12, window.innerHeight - ctx.offsetHeight - 12));
+  ctx.style.top = top + 'px';
+});
 $('ctx-copy-link').addEventListener('click', async () => {
   if (S.ctxTrack) {
     try {
@@ -1550,7 +1574,8 @@ $('btn-offline-server')?.addEventListener('click', () => {
 });
 $('btn-cancel-proxy')?.addEventListener('click', () => $('proxy-modal').classList.add('hidden'));
 $('btn-save-proxy')?.addEventListener('click', () => {
-  const val = $('proxy-url-input').value.trim().replace(/\/+$/, '');
+  let val = $('proxy-url-input').value.trim().replace(/\/+$/, '');
+  if (val && !/^https?:\/\//i.test(val)) val = 'https://' + val;
   if (val) localStorage.setItem('nx_proxyUrl', val);
   else localStorage.removeItem('nx_proxyUrl');
   proxyTipShown = false;
@@ -1625,6 +1650,7 @@ if ('serviceWorker' in navigator) {
   });
 }
 
+detectSameOriginApi();
 loadDownloadIndex();
 loadPlaybackState();
 initAuth();
