@@ -46,8 +46,11 @@ async function resolveFromInvidious(id) {
 function resolveFromYtDlp(id) {
   return new Promise((resolve, reject) => {
     if (!fs.existsSync(YTDLP)) return reject(new Error('yt-dlp not found'));
+    const jsRuntime = fs.existsSync('/usr/local/bin/deno')
+      ? 'deno:/usr/local/bin/deno'
+      : `node:${process.execPath}`;
     const args = [
-      '--js-runtimes', `node:${process.execPath}`,
+      '--js-runtimes', jsRuntime,
       '--remote-components', 'ejs:github',
       '-f', '140/bestaudio[ext=m4a]/bestaudio',
       '-g',
