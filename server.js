@@ -7,6 +7,7 @@ const { Readable } = require('stream');
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT = __dirname;
 const YTDLP = path.join(ROOT, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+const YTDLP_COOKIES = path.join(ROOT, 'cookies.txt');
 const INVIDIOUS_HOST = 'https://yt.chocolatemoo53.com';
 const AUDIUS_API_BASE = 'https://api.audius.co';
 const AUDIUS_APP_NAME = 'NexoMusic';
@@ -45,9 +46,19 @@ async function resolveFromInvidious(id) {
 function resolveFromYtDlp(id) {
   return new Promise((resolve, reject) => {
     if (!fs.existsSync(YTDLP)) return reject(new Error('yt-dlp not found'));
+    const args = [
+      '--js-runtimes', `node:${process.execPath}`,
+      '-f', '140/bestaudio[ext=m4a]/bestaudio',
+      '-g',
+      '--no-playlist'
+    ];
+    if (fs.existsSync(YTDLP_COOKIES)) {
+      args.push('--cookies', YTDLP_COOKIES);
+    }
+    args.push(`https://www.youtube.com/watch?v=${id}`);
     execFile(
       YTDLP,
-      ['-f', '140/bestaudio[ext=m4a]/bestaudio', '-g', '--no-playlist', `https://www.youtube.com/watch?v=${id}`],
+      args,
       { timeout: 25000 },
       (err, stdout) => {
         if (err) return reject(err);
