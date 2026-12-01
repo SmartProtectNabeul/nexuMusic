@@ -182,8 +182,7 @@ html, body { height: 100%; font-family: 'Inter', sans-serif; background: var(--b
 .btn-ctrl { background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 6px; transition: color .15s, transform .1s; border-radius: 50%; display: flex; }
 .btn-ctrl svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .btn-ctrl:hover { color: var(--text-primary); transform: scale(1.08); }
-.btn-ctrl.active, .btn-ctrl.downloaded { color: var(--accent); }
-.btn-ctrl.busy { opacity: .45; pointer-events: none; }
+.btn-ctrl.active { color: var(--accent); }
 .btn-sm-ctrl svg { width: 18px; height: 18px; }
 .btn-play-main { width: 38px; height: 38px; background: var(--text-primary); border: none; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: transform .1s, background .15s; }
 .btn-play-main:hover { transform: scale(1.06); background: var(--accent-hover); }
@@ -230,7 +229,8 @@ html, body { height: 100%; font-family: 'Inter', sans-serif; background: var(--b
 .toast { position: fixed; bottom: calc(var(--player-h) + 16px); left: 50%; transform: translateX(-50%); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 50px; padding: 10px 22px; font-size: 13px; font-weight: 500; z-index: 200; box-shadow: 0 8px 30px rgba(0,0,0,0.5); animation: fadeIn .2s ease; }
 .toast.error { border-color: #e74c3c; color: #e74c3c; }
 
-/* Audio elements stay alive so playback continues with the screen off. */
+/* Players stay in the layout (opacity 0) so the browser keeps them alive for background audio. */
+#yt-player-container { position: fixed; width: 320px; height: 180px; left: 0; bottom: 0; opacity: 0; pointer-events: none; z-index: 0; overflow: hidden; }
 
 /* ===== ANIMATIONS ===== */
 @keyframes fadeIn { from { opacity: 0; transform: translateX(-50%) translateY(6px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
@@ -293,7 +293,7 @@ html, body { height: 100%; font-family: 'Inter', sans-serif; background: var(--b
   
   .player-controls { flex-direction: column; align-items: center; justify-content: center; width: 100%; gap: 10px; }
   .control-buttons { gap: 16px; justify-content: center; width: 100%; }
-  #btn-shuffle, #btn-repeat, #btn-download { display: flex; }
+  #btn-shuffle, #btn-repeat { display: flex; }
   #btn-prev, #btn-next { display: flex; }
   .btn-play-main { width: 40px; height: 40px; background: var(--text-primary); }
   .btn-play-main svg { fill: #000; width: 18px; height: 18px; }

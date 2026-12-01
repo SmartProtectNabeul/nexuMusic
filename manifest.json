@@ -1,7 +1,7 @@
 {
   "name": "NexoMusic",
   "short_name": "NexoMusic",
-  "description": "Search music, save songs on this device, and keep playing in the background.",
+  "description": "Search YouTube and keep your library in sync.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
