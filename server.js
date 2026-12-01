@@ -31,7 +31,9 @@ function setCors(res) {
 }
 
 async function resolveFromInvidious(id) {
-  const r = await fetch(`${INVIDIOUS_HOST}/api/v1/videos/${encodeURIComponent(id)}`);
+  const r = await fetch(`${INVIDIOUS_HOST}/api/v1/videos/${encodeURIComponent(id)}`, {
+    signal: AbortSignal.timeout(6000)
+  });
   if (!r.ok) throw new Error(`Invidious ${r.status}`);
   const data = await r.json();
   const formats = Array.isArray(data?.adaptiveFormats) ? data.adaptiveFormats : [];
@@ -149,6 +151,11 @@ async function handleAudio(req, res, id, source = 'youtube') {
     if (!upstream.body) throw new Error('Empty upstream body');
     setCors(res);
     res.writeHead(upstream.status, outHeaders);
+    if (req.method === 'HEAD') {
+      upstream.body.cancel().catch(() => {});
+      res.end();
+      return;
+    }
     const bodyStream = Readable.fromWeb(upstream.body);
     bodyStream.on('error', () => { if (!res.destroyed) res.destroy(); });
     res.on('close', () => { if (!bodyStream.destroyed) bodyStream.destroy(); });
