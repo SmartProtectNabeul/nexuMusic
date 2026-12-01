@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NexoMusic</title>
-  <meta name="description" content="Search music, keep your library in Supabase, and play through YouTube." />
+  <meta name="description" content="Search music on Audius & YouTube, keep your library in Supabase, and listen offline." />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -84,6 +84,7 @@
             <div class="avatar" id="user-avatar" title="Account">?</div>
             <div class="account-dropdown hidden" id="account-dropdown">
               <div class="dropdown-header" id="account-email">user@example.com</div>
+              <div class="dropdown-item" id="btn-music-source">Music Source</div>
               <div class="dropdown-item" id="btn-offline-server">Offline Download Server</div>
               <div class="dropdown-item hidden" id="btn-install">Install app</div>
               <div class="dropdown-item" id="btn-logout">Sign Out</div>
@@ -267,7 +268,7 @@
       <div class="ctx-submenu hidden" id="ctx-submenu"></div>
     </div>
     <div class="ctx-separator"></div>
-    <div class="ctx-item" id="ctx-copy-link">Copy YouTube Link</div>
+    <div class="ctx-item" id="ctx-copy-link">Copy Link</div>
   </div>
 
   <!-- New Playlist Modal -->
@@ -281,6 +282,35 @@
       <div class="modal-actions">
         <button class="btn-ghost" id="btn-cancel-playlist">Cancel</button>
         <button class="btn-primary" id="btn-create-playlist">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Music Source Settings Modal -->
+  <div class="modal-overlay hidden" id="source-modal">
+    <div class="modal-card modal-small">
+      <h3>Music Source</h3>
+      <p class="modal-desc">Choose where NexoMusic searches and streams music from. You can enable one or both.</p>
+      <div class="source-options">
+        <label class="source-option">
+          <div class="source-info">
+            <span class="source-name">Audius</span>
+            <span class="source-hint">Direct MP3 streaming &amp; offline downloads</span>
+          </div>
+          <input type="checkbox" id="source-toggle-audius" class="source-checkbox" />
+          <span class="source-switch"></span>
+        </label>
+        <label class="source-option">
+          <div class="source-info">
+            <span class="source-name">YouTube</span>
+            <span class="source-hint">Wide catalog via Invidious &amp; YouTube player</span>
+          </div>
+          <input type="checkbox" id="source-toggle-youtube" class="source-checkbox" />
+          <span class="source-switch"></span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-primary" id="btn-close-source">Done</button>
       </div>
     </div>
   </div>

@@ -8,6 +8,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const ROOT = __dirname;
 const YTDLP = path.join(ROOT, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
 const INVIDIOUS_HOST = 'https://yt.chocolatemoo53.com';
+const AUDIUS_API_BASE = 'https://api.audius.co';
+const AUDIUS_APP_NAME = 'NexoMusic';
 const urlCache = new Map();
 
 const MIME = {
@@ -63,54 +65,65 @@ async function fetchUpstream(url, rangeHeader) {
   return fetch(url, { headers });
 }
 
-async function handleAudio(req, res, id) {
-  if (!/^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+async function handleAudio(req, res, id, source = 'youtube') {
+  if (!/^[A-Za-z0-9_-]{2,40}$/.test(id)) {
     res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Invalid video id' }));
+    res.end(JSON.stringify({ error: 'Invalid track id' }));
     return;
   }
   try {
     const range = req.headers.range;
-    let resolved = urlCache.get(id);
-    if (resolved && resolved.exp <= Date.now()) {
-      urlCache.delete(id);
-      resolved = null;
-    }
-
     let upstream = null;
-    if (resolved) {
-      upstream = await fetchUpstream(resolved.url, range);
+    let fallbackType = source === 'audius' ? 'audio/mpeg' : 'audio/mp4';
+
+    if (source === 'audius') {
+      const streamUrl = `${AUDIUS_API_BASE}/v1/tracks/${encodeURIComponent(id)}/stream?app_name=${encodeURIComponent(AUDIUS_APP_NAME)}`;
+      upstream = await fetchUpstream(streamUrl, range);
       if (!upstream.ok && upstream.status !== 206) {
+        throw new Error(`Upstream ${upstream.status}`);
+      }
+    } else {
+      let resolved = urlCache.get(id);
+      if (resolved && resolved.exp <= Date.now()) {
         urlCache.delete(id);
-        upstream = null;
+        resolved = null;
       }
-    }
 
-    if (!upstream) {
-      try {
-        const inv = await resolveFromInvidious(id);
-        const attempt = await fetchUpstream(inv.url, range);
-        if (attempt.ok || attempt.status === 206) {
-          resolved = { ...inv, exp: Date.now() + 15 * 60 * 1000 };
-          urlCache.set(id, resolved);
-          upstream = attempt;
+      if (resolved) {
+        upstream = await fetchUpstream(resolved.url, range);
+        if (!upstream.ok && upstream.status !== 206) {
+          urlCache.delete(id);
+          upstream = null;
         }
-      } catch (_) {}
-    }
-
-    if (!upstream) {
-      const ytd = await resolveFromYtDlp(id);
-      const attempt = await fetchUpstream(ytd.url, range);
-      if (!attempt.ok && attempt.status !== 206) {
-        throw new Error(`Upstream ${attempt.status}`);
       }
-      resolved = { ...ytd, exp: Date.now() + 15 * 60 * 1000 };
-      urlCache.set(id, resolved);
-      upstream = attempt;
+
+      if (!upstream) {
+        try {
+          const inv = await resolveFromInvidious(id);
+          const attempt = await fetchUpstream(inv.url, range);
+          if (attempt.ok || attempt.status === 206) {
+            resolved = { ...inv, exp: Date.now() + 15 * 60 * 1000 };
+            urlCache.set(id, resolved);
+            upstream = attempt;
+          }
+        } catch (_) {}
+      }
+
+      if (!upstream) {
+        const ytd = await resolveFromYtDlp(id);
+        const attempt = await fetchUpstream(ytd.url, range);
+        if (!attempt.ok && attempt.status !== 206) {
+          throw new Error(`Upstream ${attempt.status}`);
+        }
+        resolved = { ...ytd, exp: Date.now() + 15 * 60 * 1000 };
+        urlCache.set(id, resolved);
+        upstream = attempt;
+      }
+      if (resolved?.type) fallbackType = resolved.type.split(';')[0] || 'audio/mp4';
     }
 
     const outHeaders = {
-      'Content-Type': upstream.headers.get('content-type') || resolved.type.split(';')[0] || 'audio/mp4',
+      'Content-Type': upstream.headers.get('content-type') || fallbackType,
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=3600'
     };
@@ -169,7 +182,8 @@ http.createServer((req, res) => {
   }
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   if (url.pathname === '/api/audio') {
-    handleAudio(req, res, url.searchParams.get('id') || '');
+    const source = url.searchParams.get('source') === 'audius' ? 'audius' : 'youtube';
+    handleAudio(req, res, url.searchParams.get('id') || '', source);
     return;
   }
   if (url.pathname === '/api/health') {

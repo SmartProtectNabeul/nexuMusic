@@ -1,7 +1,7 @@
 {
   "name": "NexoMusic",
   "short_name": "NexoMusic",
-  "description": "Search YouTube and keep your library in sync.",
+  "description": "Search Audius and YouTube and keep your library in sync.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

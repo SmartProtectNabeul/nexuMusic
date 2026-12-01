@@ -3,6 +3,8 @@
 
 const SUPABASE_URL = 'https://tzqbecfsgsevayycmgcv.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_R8HCtLEznIitLNT9_M85TQ_i_uMeoBl';
+const AUDIUS_API_BASE = 'https://api.audius.co';
+const AUDIUS_APP_NAME = 'NexoMusic';
 
 const $ = id => document.getElementById(id);
 const fmt = s => {
@@ -17,9 +19,33 @@ function esc(s) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
 }
+function trackSource(t) {
+  if (t?.source === 'audius' || t?.source === 'youtube') return t.source;
+  if (t?.permalink || String(t?.thumb || '').includes('audius') || String(t?.thumb || '').includes('/content/')) {
+    return 'audius';
+  }
+  return 'youtube';
+}
+function getMusicSources() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('nx_sources') || 'null');
+    if (raw && (raw.audius || raw.youtube)) {
+      return { audius: !!raw.audius, youtube: !!raw.youtube };
+    }
+  } catch (_) {}
+  return { audius: true, youtube: true };
+}
+function setMusicSources(next) {
+  const clean = { audius: !!next.audius, youtube: !!next.youtube };
+  if (!clean.audius && !clean.youtube) clean.audius = true;
+  localStorage.setItem('nx_sources', JSON.stringify(clean));
+  return clean;
+}
 function art(t) {
   if (t?.thumb) return t.thumb;
-  if (t?.id) return `https://i.ytimg.com/vi/${encodeURIComponent(t.id)}/hqdefault.jpg`;
+  if (t?.id && trackSource(t) === 'youtube') {
+    return `https://i.ytimg.com/vi/${encodeURIComponent(t.id)}/hqdefault.jpg`;
+  }
   return '';
 }
 function toast(msg, isError) {
@@ -117,7 +143,9 @@ async function saveDownload(track, blob, mime) {
     artist: track.artist || '',
     thumb: track.thumb || '',
     duration: track.duration || '',
-    mime: mime || blob.type || 'audio/mp4',
+    source: trackSource(track),
+    permalink: track.permalink || '',
+    mime: mime || blob.type || (trackSource(track) === 'audius' ? 'audio/mpeg' : 'audio/mp4'),
     size: blob.size || 0,
     savedAt: Date.now()
   };
@@ -175,6 +203,10 @@ async function detectSameOriginApi() {
   } catch (_) {}
 }
 
+function audiusStreamUrl(id) {
+  return `${AUDIUS_API_BASE}/v1/tracks/${encodeURIComponent(id)}/stream?app_name=${encodeURIComponent(AUDIUS_APP_NAME)}`;
+}
+
 function canPlayOpus() {
   try {
     return !!audioEl.canPlayType('audio/webm; codecs="opus"');
@@ -200,7 +232,7 @@ function pickAudioFormat(formats) {
 }
 
 const streamCache = new Map();
-async function resolveAudioUrl(id) {
+async function resolveYouTubeAudioUrl(id) {
   const cached = streamCache.get(id);
   if (cached && cached.exp > Date.now()) return cached.url;
   let lastError = null;
@@ -221,9 +253,12 @@ async function resolveAudioUrl(id) {
 }
 
 async function fetchAudioBlob(track) {
+  const src = trackSource(track);
   const candidates = [];
-  const proxied = proxyAudioUrl(track.id);
+  const proxied = proxyAudioUrl(track.id, src);
   if (proxied) candidates.push(proxied);
+  if (src === 'audius') candidates.push(audiusStreamUrl(track.id));
+
   let directErr = null;
   for (const url of candidates) {
     try {
@@ -243,17 +278,19 @@ async function fetchAudioBlob(track) {
       directErr = err;
     }
   }
-  try {
-    const directUrl = await resolveAudioUrl(track.id);
-    const res = await fetch(directUrl);
-    if (res.ok) {
-      const blob = await res.blob();
-      if (blob.size > 1024) return blob;
+  if (src === 'youtube') {
+    try {
+      const directUrl = await resolveYouTubeAudioUrl(track.id);
+      const res = await fetch(directUrl);
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 1024) return blob;
+      }
+    } catch (err) {
+      directErr = directErr || err;
     }
-  } catch (err) {
-    directErr = directErr || err;
   }
-  throw directErr || new Error('OFFLINE_SERVER_REQUIRED');
+  throw directErr || new Error(src === 'youtube' ? 'OFFLINE_SERVER_REQUIRED' : 'Audio download failed');
 }
 
 async function downloadTrack(track, { silent = false } = {}) {
@@ -262,18 +299,23 @@ async function downloadTrack(track, { silent = false } = {}) {
     if (!silent) toast('You are offline — connect to download', true);
     return;
   }
+  const src = trackSource(track);
   downloading.add(track.id);
   refreshTrackRows();
   try {
     const blob = await fetchAudioBlob(track);
-    await saveDownload(track, blob, blob.type || 'audio/mp4');
+    await saveDownload(track, blob, blob.type || (src === 'audius' ? 'audio/mpeg' : 'audio/mp4'));
     toast(`Saved offline: ${track.title}`);
   } catch (_) {
-    if (!silent) {
-      toast('Set Offline Download Server in menu to save songs offline', true);
-    } else if (!proxyTipShown && !getProxyBase()) {
-      proxyTipShown = true;
-      toast('Liked! Set Offline Download Server in menu to save audio offline');
+    if (src === 'youtube') {
+      if (!silent) {
+        toast('Set Offline Download Server in menu to save YouTube songs offline', true);
+      } else if (!proxyTipShown && !getProxyBase()) {
+        proxyTipShown = true;
+        toast('Liked! Set Offline Download Server in menu to save YouTube audio offline');
+      }
+    } else if (!silent) {
+      toast('Could not download song for offline playback', true);
     }
   } finally {
     downloading.delete(track.id);
@@ -281,7 +323,7 @@ async function downloadTrack(track, { silent = false } = {}) {
   }
 }
 
-// ── Playback Engine (Native <audio> for background PWA + YT.Player fallback) ──
+// ── Playback Engine (Native <audio> for Audius/PWA + YT.Player fallback) ──────
 const audioEl = new Audio();
 audioEl.preload = 'auto';
 audioEl.setAttribute('playsinline', '');
@@ -338,7 +380,7 @@ audioEl.addEventListener('ended', () => {
 
 audioEl.addEventListener('error', () => {
   if (engine !== 'audio' || !S.current) return;
-  if (navigator.onLine && S.ytReady) {
+  if (trackSource(S.current) === 'youtube' && navigator.onLine && S.ytReady) {
     startYTTrack(S.current, 0);
     return;
   }
@@ -501,6 +543,7 @@ function cueUpcoming() {
   S.plannedNext = pickNextIndex();
   const next = S.queue[S.plannedNext];
   if (!next || next.id === S.current?.id) return;
+  const nextSrc = trackSource(next);
   if (cuedAudio?.id !== next.id) {
     cuedAudio = null;
     readBlob(next.id).then(blob => {
@@ -508,14 +551,17 @@ function cueUpcoming() {
         cuedAudio = { id: next.id, src: blobUrl(next.id, blob) };
         return;
       }
-      if (navigator.onLine) {
-        resolveAudioUrl(next.id).then(url => {
+      if (!navigator.onLine) return;
+      if (nextSrc === 'audius') {
+        cuedAudio = { id: next.id, src: proxyAudioUrl(next.id, 'audius') || audiusStreamUrl(next.id) };
+      } else {
+        resolveYouTubeAudioUrl(next.id).then(url => {
           cuedAudio = { id: next.id, src: url };
         }).catch(() => {});
       }
     });
   }
-  if (S.ytReady) {
+  if (nextSrc === 'youtube' && S.ytReady) {
     const idle = players[standby()];
     if (idle && typeof idle.cueVideoById === 'function' && cuedId !== next.id) {
       cuedId = next.id;
@@ -557,17 +603,17 @@ function startYTTrack(t, startTime = 0) {
   }
 }
 
-function proxyAudioUrl(id) {
+function proxyAudioUrl(id, source = 'youtube') {
   const proxyBase = getProxyBase();
   if (!proxyBase) return '';
-  return proxyBase.endsWith('/api/audio')
-    ? `${proxyBase}?id=${encodeURIComponent(id)}`
-    : `${proxyBase}/api/audio?id=${encodeURIComponent(id)}`;
+  const qs = `id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}`;
+  return proxyBase.endsWith('/api/audio') ? `${proxyBase}?${qs}` : `${proxyBase}/api/audio?${qs}`;
 }
 
 async function playTrack(t, startTime = 0) {
   if (!t?.id) return;
   const token = ++playToken;
+  const srcType = trackSource(t);
   S.current = t;
   S.wantPlay = true;
   S.playing = true;
@@ -593,28 +639,35 @@ async function playTrack(t, startTime = 0) {
     return;
   }
 
-  // 2. If an offline/audio server or worker is configured, stream through it so 100% of songs stay in <audio>
-  const proxied = proxyAudioUrl(t.id);
+  // 2. If an optional audio proxy server/worker is configured, stream through it
+  const proxied = proxyAudioUrl(t.id, srcType);
   if (proxied) {
     startAudioSource(proxied, startTime, token);
     return;
   }
 
-  // 3. Otherwise use pre-resolved or freshly resolved Invidious audio URL for background PWA playback
+  // 3. Audius streams directly in <audio>
+  if (srcType === 'audius') {
+    const url = cuedAudio?.id === t.id && cuedAudio.src ? cuedAudio.src : audiusStreamUrl(t.id);
+    if (cuedAudio?.id === t.id) cuedAudio = null;
+    startAudioSource(url, startTime, token);
+    return;
+  }
+
+  // 4. YouTube: try Invidious audio URL first, then YouTube IFrame Player fallback
   if (cuedAudio?.id === t.id && cuedAudio.src) {
-    const src = cuedAudio.src;
+    const url = cuedAudio.src;
     cuedAudio = null;
-    startAudioSource(src, startTime, token);
+    startAudioSource(url, startTime, token);
     return;
   }
 
   try {
-    const url = await resolveAudioUrl(t.id);
+    const url = await resolveYouTubeAudioUrl(t.id);
     if (token !== playToken) return;
     startAudioSource(url, startTime, token);
   } catch (_) {
     if (token !== playToken) return;
-    // 4. Fallback to official YouTube IFrame Player if stream API fails
     startYTTrack(t, startTime);
   }
 }
@@ -641,8 +694,11 @@ function startAudioSource(src, startTime, token) {
       updateBtn();
       return;
     }
-    if (navigator.onLine && S.ytReady) startYTTrack(S.current, startTime);
-    else onAudioFail();
+    if (S.current && trackSource(S.current) === 'youtube' && navigator.onLine && S.ytReady) {
+      startYTTrack(S.current, startTime);
+    } else {
+      onAudioFail();
+    }
   });
 }
 
@@ -709,7 +765,7 @@ function updateNP() {
   const t = S.current;
   if (!t) return;
   $('np-title').textContent = t.title || 'Untitled';
-  $('np-artist').textContent = t.artist || 'YouTube';
+  $('np-artist').textContent = t.artist || 'Audius';
   const cover = art(t);
   $('np-thumb').innerHTML = cover ? `<img src="${esc(cover)}" alt="">` : '♪';
   $('btn-like-player').classList.toggle('liked', S.liked.some(l => l.id === t.id));
@@ -719,7 +775,7 @@ function updateNP() {
   const artwork = cover ? [{ src: cover, sizes: '512x512', type: 'image/jpeg' }] : [];
   navigator.mediaSession.metadata = new MediaMetadata({
     title: t.title || 'NexoMusic',
-    artist: t.artist || 'YouTube',
+    artist: t.artist || 'Audius',
     album: 'NexoMusic',
     artwork
   });
@@ -885,7 +941,7 @@ $('btn-mute').addEventListener('click', () => {
   $('icon-muted').classList.toggle('hidden', !S.muted);
 });
 
-// ── Search ────────────────────────────────────────────────────────────────────
+// ── Search (Audius + YouTube) ─────────────────────────────────────────────────
 let searchHosts = ['https://yt.chocolatemoo53.com'];
 
 async function fetchJson(url, ms = 9000) {
@@ -912,10 +968,24 @@ async function refreshSearchHosts() {
   } catch (_) {}
 }
 
-function toTrack(item) {
+function toAudiusTrack(item) {
+  const seconds = Number(item.duration) || 0;
+  return {
+    id: item.id || '',
+    source: 'audius',
+    title: item.title || 'Untitled',
+    artist: item.user?.name || item.user?.handle || 'Audius',
+    thumb: item.artwork?.['480x480'] || item.artwork?.['1000x1000'] || item.artwork?.['150x150'] || '',
+    duration: seconds > 0 ? fmt(seconds) : '',
+    permalink: item.permalink || ''
+  };
+}
+
+function toYouTubeTrack(item) {
   const seconds = Number(item.lengthSeconds) || 0;
   return {
     id: item.videoId || '',
+    source: 'youtube',
     title: item.title || 'Untitled',
     artist: item.author || 'YouTube',
     thumb: item.videoId ? `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg` : (item.thumbnail || ''),
@@ -923,18 +993,60 @@ function toTrack(item) {
   };
 }
 
-async function searchVideos(q) {
+function isStreamableTrack(v) {
+  return v && v.id && v.is_streamable !== false && !v.is_stream_gated;
+}
+
+async function searchAudiusTracks(q, limit = 20) {
+  const url = `${AUDIUS_API_BASE}/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=${encodeURIComponent(AUDIUS_APP_NAME)}`;
+  const payload = await fetchJson(url);
+  if (!Array.isArray(payload?.data)) throw new Error('Unexpected Audius search result');
+  return payload.data.filter(isStreamableTrack).slice(0, limit).map(toAudiusTrack).filter(t => t.id);
+}
+
+async function searchYouTubeTracks(q, limit = 20) {
   let lastError = null;
   for (const host of searchHosts) {
     try {
       const data = await fetchJson(`${host}/api/v1/search?type=video&q=${encodeURIComponent(q)}`);
-      if (!Array.isArray(data)) throw new Error('Unexpected search result');
-      return data.filter(v => v && v.videoId && v.lengthSeconds > 0).slice(0, 24);
+      if (!Array.isArray(data)) throw new Error('Unexpected YouTube search result');
+      return data
+        .filter(v => v && v.videoId && v.lengthSeconds > 0)
+        .slice(0, limit)
+        .map(toYouTubeTrack)
+        .filter(t => t.id);
     } catch (err) {
       lastError = err;
     }
   }
-  throw lastError || new Error('Search unavailable');
+  throw lastError || new Error('YouTube search unavailable');
+}
+
+function interleaveLists(a, b, limit = 24) {
+  const out = [];
+  const max = Math.max(a.length, b.length);
+  for (let i = 0; i < max && out.length < limit; i++) {
+    if (i < a.length) out.push(a[i]);
+    if (out.length < limit && i < b.length) out.push(b[i]);
+  }
+  return out;
+}
+
+async function searchTracks(q) {
+  const sources = getMusicSources();
+  const tasks = [];
+  if (sources.audius) tasks.push(searchAudiusTracks(q, sources.youtube ? 14 : 24));
+  if (sources.youtube) tasks.push(searchYouTubeTracks(q, sources.audius ? 14 : 24));
+  if (!tasks.length) return [];
+
+  const results = await Promise.allSettled(tasks);
+  const okLists = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+  if (!okLists.length) {
+    const firstErr = results.find(r => r.status === 'rejected')?.reason;
+    throw firstErr || new Error('Search unavailable');
+  }
+  if (okLists.length === 1) return okLists[0];
+  return interleaveLists(okLists[0], okLists[1], 24);
 }
 
 let searchTimer;
@@ -976,15 +1088,14 @@ async function doSearch(q) {
   load.classList.remove('hidden');
   $('results-count').textContent = '';
   try {
-    const items = await searchVideos(q);
+    const tracks = await searchTracks(q);
     load.classList.add('hidden');
-    if (!items.length) {
+    if (!tracks.length) {
       emp.classList.remove('hidden');
       emp.querySelector('h3').textContent = 'No songs found';
       emp.querySelector('p').textContent = 'Try another name';
       return;
     }
-    const tracks = items.map(toTrack).filter(t => t.id);
     $('results-count').textContent = `${tracks.length} results`;
     renderList(res, tracks, tracks);
   } catch (err) {
@@ -1010,10 +1121,11 @@ function renderList(container, tracks, queue) {
     row.className = 'track-row' + (playing ? ' playing' : '');
     row.dataset.trackId = t.id;
     row.dataset.rowNum = String(i + 1);
+    const srcLabel = trackSource(t) === 'audius' ? 'Audius' : 'YouTube';
     row.innerHTML = `
       <div class="tr-num">${playing ? '&#9654;' : i + 1}</div>
       <div class="tr-thumb">${thumbHTML(t)}</div>
-      <div class="tr-info"><div class="tr-title">${esc(t.title)}</div><div class="tr-artist">${esc(t.artist)}</div></div>
+      <div class="tr-info"><div class="tr-title">${esc(t.title)}</div><div class="tr-artist">${esc(t.artist)}<span class="tr-source ${trackSource(t)}">${srcLabel}</span></div></div>
       <div class="tr-right">
         <button class="tr-dl${dl ? ' downloaded' : busy ? ' downloading' : ''}" title="${dl ? 'Saved offline (click to remove)' : 'Save offline'}" ${busy ? 'disabled' : ''}>${dl ? '&#10003;' : busy ? '&#8635;' : '&#8595;'}</button>
         <button class="tr-like${liked ? ' liked' : ''}" title="Like">&#9829;</button>
@@ -1153,8 +1265,20 @@ async function loadTrending() {
   const el = $('trending-tracks');
   el.innerHTML = '<div class="spinner" style="margin:20px auto"></div>';
   try {
-    const items = await searchVideos('popular music hits');
-    const tracks = items.slice(0, 8).map(toTrack).filter(t => t.id);
+    const sources = getMusicSources();
+    const tasks = [];
+    if (sources.audius) {
+      tasks.push(
+        fetchJson(`${AUDIUS_API_BASE}/v1/tracks/trending?app_name=${encodeURIComponent(AUDIUS_APP_NAME)}&limit=12`)
+          .then(p => (Array.isArray(p?.data) ? p.data.filter(isStreamableTrack).slice(0, 8).map(toAudiusTrack).filter(t => t.id) : []))
+      );
+    }
+    if (sources.youtube) {
+      tasks.push(searchYouTubeTracks('popular music hits', 8));
+    }
+    const results = await Promise.allSettled(tasks);
+    const okLists = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+    const tracks = okLists.length > 1 ? interleaveLists(okLists[0], okLists[1], 8) : (okLists[0] || []).slice(0, 8);
     if (!tracks.length) throw new Error('empty');
     el.innerHTML = '';
     tracks.forEach((t, i) => {
@@ -1302,6 +1426,7 @@ function showCtx(e, t) {
   sub.classList.add('hidden');
   sub.classList.remove('flip-left');
   $('ctx-like').textContent = S.liked.some(l => l.id === t.id) ? 'Unlike' : 'Like';
+  $('ctx-copy-link').textContent = trackSource(t) === 'audius' ? 'Copy Audius Link' : 'Copy YouTube Link';
   sub.innerHTML =
     S.playlists.map((pl, i) => `<div class="ctx-item" data-pl="${i}">${esc(pl.name)}</div>`).join('') +
     '<div class="ctx-item ctx-new-pl" id="ctx-new-playlist-item">+ New Playlist</div>';
@@ -1362,7 +1487,10 @@ $('ctx-add-playlist').addEventListener('click', e => {
 $('ctx-copy-link').addEventListener('click', async () => {
   if (S.ctxTrack) {
     try {
-      await navigator.clipboard.writeText(`https://youtu.be/${S.ctxTrack.id}`);
+      const url = trackSource(S.ctxTrack) === 'audius'
+        ? (S.ctxTrack.permalink ? `https://audius.co${S.ctxTrack.permalink}` : `https://audius.co/tracks/${encodeURIComponent(S.ctxTrack.id)}`)
+        : `https://youtu.be/${S.ctxTrack.id}`;
+      await navigator.clipboard.writeText(url);
       toast('Link copied');
     } catch (_) { toast('Could not copy the link', true); }
   }
@@ -1565,6 +1693,35 @@ $('btn-logout').addEventListener('click', () => {
   $('account-dropdown').classList.add('hidden');
   setAuthedUI(false);
 });
+
+$('btn-music-source')?.addEventListener('click', () => {
+  $('account-dropdown').classList.add('hidden');
+  const src = getMusicSources();
+  $('source-toggle-audius').checked = src.audius;
+  $('source-toggle-youtube').checked = src.youtube;
+  $('source-modal').classList.remove('hidden');
+});
+
+function onSourceToggleChange(changedKey) {
+  const audiusEl = $('source-toggle-audius');
+  const ytEl = $('source-toggle-youtube');
+  if (!audiusEl.checked && !ytEl.checked) {
+    if (changedKey === 'audius') audiusEl.checked = true;
+    else ytEl.checked = true;
+    toast('Keep at least one music source enabled');
+    return;
+  }
+  const saved = setMusicSources({ audius: audiusEl.checked, youtube: ytEl.checked });
+  const label = saved.audius && saved.youtube ? 'Audius + YouTube' : saved.audius ? 'Audius' : 'YouTube';
+  toast(`Music source: ${label}`);
+  loadTrending();
+  const q = searchInput.value.trim();
+  if (S.view === 'search' && q) doSearch(q);
+}
+
+$('source-toggle-audius')?.addEventListener('change', () => onSourceToggleChange('audius'));
+$('source-toggle-youtube')?.addEventListener('change', () => onSourceToggleChange('youtube'));
+$('btn-close-source')?.addEventListener('click', () => $('source-modal').classList.add('hidden'));
 
 $('btn-offline-server')?.addEventListener('click', () => {
   $('account-dropdown').classList.add('hidden');
