@@ -1,8 +1,8 @@
 {
   "name": "nexomusic",
   "private": true,
-  "description": "Static NexoMusic PWA. Library data lives in Supabase.",
+  "description": "NexoMusic PWA with offline audio proxy server. Library data syncs via Supabase.",
   "scripts": {
-    "start": "npx --yes serve . -p 3000"
+    "start": "node server.js"
   }
 }

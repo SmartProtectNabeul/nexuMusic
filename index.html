@@ -84,6 +84,7 @@
             <div class="avatar" id="user-avatar" title="Account">?</div>
             <div class="account-dropdown hidden" id="account-dropdown">
               <div class="dropdown-header" id="account-email">user@example.com</div>
+              <div class="dropdown-item" id="btn-offline-server">Offline Download Server</div>
               <div class="dropdown-item hidden" id="btn-install">Install app</div>
               <div class="dropdown-item" id="btn-logout">Sign Out</div>
             </div>
@@ -124,10 +125,14 @@
 
         <!-- LIBRARY -->
         <section class="view" id="view-library">
-          <h2 class="section-title">Your Library</h2>
+          <div class="library-header">
+            <h2 class="section-title">Your Library</h2>
+            <button class="btn-primary btn-new-playlist-mobile" id="btn-add-playlist-lib" title="New Playlist">+ New Playlist</button>
+          </div>
           <div class="library-tabs">
             <button class="lib-tab active" data-tab="playlists">Playlists</button>
             <button class="lib-tab" data-tab="recent">Recently Played</button>
+            <button class="lib-tab" data-tab="downloads">Offline</button>
           </div>
           <div class="library-content" id="library-content"></div>
         </section>
@@ -276,6 +281,22 @@
       <div class="modal-actions">
         <button class="btn-ghost" id="btn-cancel-playlist">Cancel</button>
         <button class="btn-primary" id="btn-create-playlist">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Offline Download Server Modal -->
+  <div class="modal-overlay hidden" id="proxy-modal">
+    <div class="modal-card modal-small">
+      <h3>Offline Download Server</h3>
+      <p class="modal-desc">To save liked songs offline on GitHub Pages / phone, enter your Worker or local server URL (leave empty to use the built-in server when running locally).</p>
+      <div class="input-group">
+        <label for="proxy-url-input">Server / Worker URL</label>
+        <input type="url" id="proxy-url-input" placeholder="https://your-worker.workers.dev" />
+      </div>
+      <div class="modal-actions">
+        <button class="btn-ghost" id="btn-cancel-proxy">Cancel</button>
+        <button class="btn-primary" id="btn-save-proxy">Save</button>
       </div>
     </div>
   </div>
