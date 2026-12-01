@@ -48,6 +48,7 @@ function resolveFromYtDlp(id) {
     if (!fs.existsSync(YTDLP)) return reject(new Error('yt-dlp not found'));
     const args = [
       '--js-runtimes', `node:${process.execPath}`,
+      '--remote-components', 'ejs:github',
       '-f', '140/bestaudio[ext=m4a]/bestaudio',
       '-g',
       '--no-playlist'
